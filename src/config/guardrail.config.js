@@ -6,4 +6,7 @@ export const THRESHOLDS_MS = {
     CUSTOMER_APPROVAL_DUE: 24 * HOUR_MS,
     CUSTOMER_CONFIRM_DUE: 24 * HOUR_MS,
 };
-export const COMMISSION_RATE = 0.1;
+
+export default {
+  THRESHOLDS_MS,
+};
