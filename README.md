@@ -14,8 +14,7 @@ You need Node 18.11 or newer and PostgreSQL 13 or newer.
 
 ```bash
 createdb repairhub                      # or create the database any way you like
-cd backend
-npm install
+npm install                             # run from the repo root (there is no backend/ folder)
 cp .env.example .env                    # then edit .env (see below)
 npm run db:setup                        # runs the migrations, then the seed script
 npm run dev                             # http://localhost:5000/api/v1/health
@@ -23,7 +22,8 @@ npm run dev                             # http://localhost:5000/api/v1/health
 
 In `.env` you must set:
 
-- `DATABASE_URL` : your local Postgres.
+- `DATABASE_URL` : your Postgres connection string. For a hosted database such as Neon, copy the plain `postgresql://...` string
+  (not the `psql '...'` snippet) and use `?sslmode=verify-full`.
 - `JWT_SECRET` : 32 or more random characters. Make one with
   `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
 - `ADMIN_EMAIL` and `ADMIN_PASSWORD` : the admin account. Use a real email, because password reset needs it.

@@ -17,9 +17,9 @@ const windowClosed = () => new AppError(422, 'WINDOW_CLOSED', 'The quote window 
 const isPast = (d) => new Date(d) <= new Date();
 
 const lineSchema = z.object({
-  description: z.string().trim().min(1).max(200),
-  quantity: z.number().int().min(1).default(1),
-  unitPrice: z.number().int().min(0),
+  name: z.string().trim().min(1).max(200),
+  grade: z.enum(['ORIGINAL', 'COMPATIBLE', 'USED']),
+  cost: z.number().int().min(0),
 });
 
 const quoteSchema = z.object({
@@ -76,7 +76,7 @@ router.post(
       );
       if (dup.rowCount) throw new AppError(409, 'QUOTE_EXISTS', 'You already have an active quote on this request');
 
-      const parts = b.lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0);
+      const parts = b.lines.reduce((sum, l) => sum + l.cost, 0);
       const total = b.diagnosisFee + b.labour + parts;
 
       const ins = await client.query(
@@ -89,8 +89,8 @@ router.post(
 
       for (const l of b.lines) {
         await client.query(
-          'INSERT INTO quote_lines (quote_id, description, quantity, unit_price) VALUES ($1,$2,$3,$4)',
-          [quoteId, l.description, l.quantity, l.unitPrice]
+          'INSERT INTO quote_lines (quote_id, name, grade, cost) VALUES ($1,$2,$3,$4)',
+          [quoteId, l.name, l.grade, l.cost]
         );
       }
 
@@ -209,14 +209,14 @@ router.post(
       const job = (
         await client.query(
           `INSERT INTO jobs
-             (request_id, quote_id, customer_id, technician_id, scheduled_at, service_mode, status)
-           VALUES ($1,$2,$3,$4,$5,$6,'BOOKED') RETURNING *`,
-          [r.id, q.id, uid, q.technician_id, b.scheduledAt, b.serviceMode ?? r.service_mode]
+             (request_id, quote_id, customer_id, technician_id, scheduled_at, service_mode, diagnosis_fee, total, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'BOOKED') RETURNING *`,
+          [r.id, q.id, uid, q.technician_id, b.scheduledAt, b.serviceMode ?? r.service_mode, q.diagnosis_fee, q.total]
         )
       ).rows[0];
 
       await client.query(
-        `UPDATE requests SET status = 'CLOSED', close_reason = 'ACCEPTED', updated_at = now() WHERE id = $1`,
+        `UPDATE requests SET status = 'CLOSED', closed_reason = 'ACCEPTED', updated_at = now() WHERE id = $1`,
         [r.id]
       );
       return { job, technicianId: q.technician_id };

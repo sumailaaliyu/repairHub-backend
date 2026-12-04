@@ -6,6 +6,8 @@ import authRoutes from './auth.routes.js';
 import techniciansRoutes from './technicians.routes.js';
 import mediaRoutes from './media.routes.js';
 import adminVerificationsRoutes from './admin.verifications.routes.js';
+import requestsRoutes from './requests.routes.js';
+import quotesRoutes from './quotes.routes.js';
 
 const router = express.Router();
 
@@ -27,5 +29,7 @@ router.use(authRoutes);
 router.use(techniciansRoutes);
 router.use(mediaRoutes);
 router.use(adminVerificationsRoutes);
+router.use(quotesRoutes); // must come before requestsRoutes: that router puts a customer-only guard on every /requests path
+router.use(requestsRoutes);
 
 export default router;

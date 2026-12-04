@@ -73,7 +73,7 @@ router.post(
         await attachMedia(client, {
           mediaIds: b.mediaIds,
           userId: req.user.id,
-          parent: "REQUEST",
+          parent: "request",
           parentId: request.id,
           min: 0,
         });
@@ -84,7 +84,7 @@ router.post(
            FROM technician_profiles tp
            JOIN technician_categories tc ON tc.technician_id = tp.user_id
            JOIN technician_service_areas ta ON ta.technician_id = tp.user_id
-          WHERE tp.verification_status = 'VERIFIED'
+          WHERE tp.verification_status = 'APPROVED'
             AND tc.category_id = $1
             AND ta.service_area_id = $2`,
         [b.categoryId, b.serviceAreaId],
@@ -115,7 +115,7 @@ router.get(
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
     const status = req.query.status || null;
 
-    const where = 'customer_id = $1 AND ($2::text IS NULL OR status = $2)';
+    const where = 'customer_id = $1 AND ($2::text IS NULL OR status::text = $2)';
     const params = [req.user.id, status];
 
     const total = await pool.query(`SELECT count(*)::int AS n FROM requests WHERE ${where}`, params);
@@ -182,7 +182,7 @@ router.post(
       }
       const upd = await client.query(
         `UPDATE requests
-            SET status = 'CLOSED', close_reason = 'CANCELLED', updated_at = now()
+            SET status = 'CLOSED', closed_reason = 'CANCELLED', updated_at = now()
           WHERE id = $1 RETURNING *`,
         [r.id]
       );
@@ -213,7 +213,7 @@ router.post(
 
       const upd = await client.query(
         `UPDATE requests
-            SET status = 'CLOSED', close_reason = 'REJECTED', updated_at = now()
+            SET status = 'CLOSED', closed_reason = 'REJECTED', updated_at = now()
           WHERE id = $1 RETURNING *`,
         [r.id]
       );
