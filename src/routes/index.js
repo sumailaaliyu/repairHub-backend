@@ -9,6 +9,9 @@ import adminVerificationsRoutes from './admin.verifications.routes.js';
 import requestsRoutes from './requests.routes.js';
 import jobsRoutes from './jobs.routes.js';
 import quotesRoutes from './quotes.routes.js';
+import claimsRoutes from './claims.routes.js';
+import notificationsRoutes from './notifications.routes.js';
+import adminClaimsRoutes from './admin.claims.routes.js';
 
 const router = express.Router();
 
@@ -33,5 +36,8 @@ router.use(adminVerificationsRoutes);
 router.use(quotesRoutes); // must come before requestsRoutes: that router puts a customer-only guard on every /requests path
 router.use(requestsRoutes);
 router.use(jobsRoutes);
+router.use(claimsRoutes);
+router.use(notificationsRoutes);
+router.use(adminClaimsRoutes);
 
 export default router;
