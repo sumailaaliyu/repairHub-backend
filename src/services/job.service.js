@@ -122,7 +122,6 @@ export function formatJobResponse(job, viewerRole, contactDetails = {}) {
   };
 }
 
-
 export async function listJobs(user, { status, page = 1, limit = 10 }) {
   const skip = (page - 1) * limit;
   const where = user.role === 'CUSTOMER' ? { customerId: user.id } : { technicianId: user.id };
