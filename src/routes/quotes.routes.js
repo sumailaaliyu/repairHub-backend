@@ -219,6 +219,11 @@ router.post(
         `UPDATE requests SET status = 'CLOSED', closed_reason = 'ACCEPTED', updated_at = now() WHERE id = $1`,
         [r.id]
       );
+      await client.query(
+        `INSERT INTO job_events (job_id, actor_id, type, to_status, note)
+         VALUES ($1, $2, 'STATUS_CHANGE', 'BOOKED', 'Quote accepted')`,
+        [job.id, uid]
+      );
       return { job, technicianId: q.technician_id };
     });
 
