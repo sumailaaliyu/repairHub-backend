@@ -1,4 +1,4 @@
-import prisma from '../config/prisma.js'; //?????????????????????????????????????????
+import { query, withTransaction } from '../db.js';
 import ApiError from '../utils/apiError.js';
 import { computeJobPrompt } from './guardrail.service.js';
 
@@ -11,7 +11,35 @@ const VALID_TRANSITIONS = {
 const LINE_GRADES = ['ORIGINAL', 'COMPATIBLE', 'USED'];
 const PAYMENT_METHODS = ['CASH', 'TRANSFER', 'CARD', 'OTHER'];
 
-async function validateMediaIds(tx, mediaIds, ownerId, { required = false } = {}) {
+function mapJobRow(row) {
+  return {
+    id: row.id,
+    requestId: row.request_id,
+    quoteId: row.quote_id,
+    customerId: row.customer_id,
+    technicianId: row.technician_id,
+    status: row.status,
+    serviceMode: row.service_mode,
+    scheduledAt: row.scheduled_at,
+    diagnosisFee: row.diagnosis_fee,
+    total: row.total,
+    stateBeforeChange: row.state_before_change,
+    sentBackOnce: row.sent_back_once,
+    readyAt: row.ready_at,
+    warrantyDays: row.warranty_days,
+    completedAt: row.completed_at,
+    warrantyEndsAt: row.warranty_ends_at,
+    commissionRate: Number(row.commission_rate),
+    commissionAmount: row.commission_amount,
+    cancelledBy: row.cancelled_by,
+    cancelReason: row.cancel_reason,
+    cancelledAt: row.cancelled_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function validateMediaIds(client, mediaIds, ownerId, { required = false } = {}) {
   const ids = mediaIds || [];
   if (required && ids.length === 0) {
     throw new ApiError(422, 'EVIDENCE_REQUIRED', 'At least one photo is required for this action.');
@@ -21,69 +49,130 @@ async function validateMediaIds(tx, mediaIds, ownerId, { required = false } = {}
   }
   if (ids.length === 0) return [];
 
-  const mediaRecords = await tx.media.findMany({
-    where: {
-      id: { in: ids },
-      uploadedBy: ownerId,
-      requestId: null,
-      jobEventId: null,
-      claimId: null,
-    },
-    select: { id: true, url: true },
-  });
+  const { rows } = await client.query(
+    `SELECT id, url
+     FROM media
+     WHERE id = ANY($1::uuid[])
+       AND uploaded_by = $2
+       AND request_id IS NULL
+       AND job_event_id IS NULL
+       AND claim_id IS NULL`,
+    [ids, ownerId]
+  );
 
-  if (mediaRecords.length !== ids.length) {
+  if (rows.length !== ids.length) {
     throw new ApiError(422, 'MEDIA_INVALID', 'One or more photo IDs are invalid, already attached, or not yours.');
   }
-  return mediaRecords;
+  return rows;
 }
 
-async function attachMediaToEvent(tx, mediaRecords, jobEventId) {
-  if (!mediaRecords.length) return;
-  await tx.media.updateMany({
-    where: { id: { in: mediaRecords.map((m) => m.id) } },
-    data: { jobEventId },
-  });
+async function attachMediaToEvent(client, mediaRows, jobEventId) {
+  if (!mediaRows.length) return;
+  const ids = mediaRows.map((m) => m.id);
+  await client.query(
+    `UPDATE media SET job_event_id = $1 WHERE id = ANY($2::uuid[])`,
+    [jobEventId, ids]
+  );
 }
 
-export async function findAuthorizedJob(tx, jobId, user, { allowAdmin = false } = {}) {
-  const job = await tx.job.findUnique({
-    where: { id: jobId },
-    include: {
-      partsUsed: { orderBy: { createdAt: 'asc' } },
-      changeRequests: { orderBy: { createdAt: 'desc' } },
-      events: { orderBy: { createdAt: 'desc' }, take: 1 },
-    },
-  });
+export async function findAuthorizedJob(dbClient, jobId, user, { allowAdmin = false } = {}) {
+  const exec = dbClient || { query };
+  const { rows } = await exec.query(
+    `SELECT
+       j.*,
+       r.address AS request_address,
+       c.full_name AS customer_name,
+       c.phone AS customer_phone,
+       t.full_name AS technician_name,
+       t.phone AS technician_phone,
+       tp.workshop_address AS workshop_address
+     FROM jobs j
+     LEFT JOIN requests r ON r.id = j.request_id
+     JOIN users c ON c.id = j.customer_id
+     JOIN users t ON t.id = j.technician_id
+     LEFT JOIN technician_profiles tp ON tp.user_id = j.technician_id
+     WHERE j.id = $1`,
+    [jobId]
+  );
 
-  if (!job) {
+  const row = rows[0];
+  if (!row) {
     throw new ApiError(404, 'NOT_FOUND', 'Job not found.');
   }
 
-  const isCustomer = user.role === 'CUSTOMER' && job.customerId === user.id;
-  const isTechnician = user.role === 'TECHNICIAN' && job.technicianId === user.id;
+  const isCustomer = user.role === 'CUSTOMER' && row.customer_id === user.id;
+  const isTechnician = user.role === 'TECHNICIAN' && row.technician_id === user.id;
   const isAdmin = allowAdmin && user.role === 'ADMIN';
 
   if (!isCustomer && !isTechnician && !isAdmin) {
     throw new ApiError(404, 'NOT_FOUND', 'Job not found.');
   }
 
-  return job;
+  const partsRes = await exec.query(
+    `SELECT id, name, grade, cost FROM parts_used WHERE job_id = $1 ORDER BY created_at ASC`,
+    [jobId]
+  );
+
+  const changesRes = await exec.query(
+    `SELECT id, job_id, requested_by, reason, new_total, original_scope_possible,
+            status, decision_action, decided_by, decided_at, created_at
+     FROM change_requests
+     WHERE job_id = $1
+     ORDER BY created_at DESC`,
+    [jobId]
+  );
+
+  const lastEventRes = await exec.query(
+    `SELECT created_at FROM job_events WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    [jobId]
+  );
+
+  return {
+    ...mapJobRow(row),
+    parts: partsRes.rows,
+    changes: changesRes.rows.map((c) => ({
+      id: c.id,
+      jobId: c.job_id,
+      requestedBy: c.requested_by,
+      reason: c.reason,
+      newTotal: c.new_total,
+      originalScopePossible: c.original_scope_possible,
+      status: c.status,
+      decisionAction: c.decision_action,
+      decidedBy: c.decided_by,
+      decidedAt: c.decided_at,
+      createdAt: c.created_at,
+    })),
+    lastEventAt: lastEventRes.rows[0]?.created_at || null,
+    contacts: {
+      customer: {
+        name: row.customer_name,
+        phone: row.customer_phone,
+        address: row.request_address ?? null,
+      },
+      technician: {
+        id: row.technician_id,
+        name: row.technician_name,
+        verified: true,
+        phone: row.technician_phone,
+        workshopAddress: row.workshop_address ?? null,
+      },
+    },
+  };
 }
 
-export function formatJobResponse(job, viewerRole, contactDetails = {}) {
-  const pendingChange = (job.changeRequests || []).find((c) => c.status === 'PENDING') || null;
-  const lastEventAt = job.events?.[0]?.createdAt || null;
+export function formatJobResponse(job, viewerRole) {
+  const pendingChange = (job.changes || []).find((c) => c.status === 'PENDING') || null;
 
   let customerBlock = null;
   let technicianBlock = null;
 
   if (job.status !== 'CANCELLED') {
     if (viewerRole === 'TECHNICIAN' || viewerRole === 'ADMIN') {
-      customerBlock = contactDetails.customer || null;
+      customerBlock = job.contacts?.customer || null;
     }
     if (viewerRole === 'CUSTOMER' || viewerRole === 'ADMIN') {
-      technicianBlock = contactDetails.technician || null;
+      technicianBlock = job.contacts?.technician || null;
     }
   }
 
@@ -98,12 +187,7 @@ export function formatJobResponse(job, viewerRole, contactDetails = {}) {
     total: job.total,
     customer: customerBlock,
     technician: technicianBlock,
-    parts: (job.partsUsed || []).map((p) => ({
-      id: p.id,
-      name: p.name,
-      grade: p.grade,
-      cost: p.cost,
-    })),
+    parts: job.parts || [],
     warrantyDays: job.warrantyDays,
     readyAt: job.readyAt,
     warrantyEndsAt: job.warrantyEndsAt,
@@ -111,53 +195,68 @@ export function formatJobResponse(job, viewerRole, contactDetails = {}) {
     sentBackOnce: job.sentBackOnce,
     pendingChange,
     commission: {
-      rate: Number(job.commissionRate),
+      rate: job.commissionRate,
       amount: job.commissionAmount,
     },
-    cancelledBy: job.cancelledBy || null,
-    cancelReason: job.cancelReason || null,
-    cancelledAt: job.cancelledAt || null,
-    prompt: computeJobPrompt(job, lastEventAt, pendingChange),
+    cancelledBy: job.cancelledBy,
+    cancelReason: job.cancelReason,
+    cancelledAt: job.cancelledAt,
+    prompt: computeJobPrompt(job, job.lastEventAt, pendingChange),
     createdAt: job.createdAt,
   };
 }
 
 export async function listJobs(user, { status, page = 1, limit = 10 }) {
-  const skip = (page - 1) * limit;
-  const where = user.role === 'CUSTOMER' ? { customerId: user.id } : { technicianId: user.id };
+  const offset = (page - 1) * limit;
+  const conditions = [user.role === 'CUSTOMER' ? 'j.customer_id = $1' : 'j.technician_id = $1'];
+  const params = [user.id];
 
   if (status) {
     const statuses = status.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
     if (statuses.length > 0) {
-      where.status = { in: statuses };
+      params.push(statuses);
+      conditions.push(`j.status = ANY($${params.length}::job_status[])`);
     }
   }
 
-  const [total, jobs] = await prisma.$transaction([
-    prisma.job.count({ where }),
-    prisma.job.findMany({
-      where,
-      skip,
-      take: limit,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        changeRequests: { where: { status: 'PENDING' }, take: 1 },
-        events: { orderBy: { createdAt: 'desc' }, take: 1 },
-      },
-    }),
-  ]);
+  const whereSql = `WHERE ${conditions.join(' AND ')}`;
 
-  const items = jobs.map((job) => {
-    const pendingChange = job.changeRequests[0] || null;
-    const lastEventAt = job.events[0]?.createdAt || null;
+  const countRes = await query(`SELECT COUNT(*)::int AS total FROM jobs j ${whereSql}`, params);
+  const total = countRes.rows[0].total;
 
+  const listParams = [...params, limit, offset];
+  const { rows } = await query(
+    `SELECT
+       j.*,
+       (
+         SELECT json_build_object('id', cr.id, 'createdAt', cr.created_at)
+         FROM change_requests cr
+         WHERE cr.job_id = j.id AND cr.status = 'PENDING'
+         LIMIT 1
+       ) AS pending_change,
+       (
+         SELECT je.created_at
+         FROM job_events je
+         WHERE je.job_id = j.id
+         ORDER BY je.created_at DESC
+         LIMIT 1
+       ) AS last_event_at
+     FROM jobs j
+     ${whereSql}
+     ORDER BY j.created_at DESC
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    listParams
+  );
+
+  const items = rows.map((row) => {
+    const mapped = mapJobRow(row);
     return {
-      id: job.id,
-      status: job.status,
-      scheduledAt: job.scheduledAt,
-      total: job.total,
-      warrantyEndsAt: job.warrantyEndsAt,
-      prompt: computeJobPrompt(job, lastEventAt, pendingChange),
+      id: mapped.id,
+      status: mapped.status,
+      scheduledAt: mapped.scheduledAt,
+      total: mapped.total,
+      warrantyEndsAt: mapped.warrantyEndsAt,
+      prompt: computeJobPrompt(mapped, row.last_event_at, row.pending_change),
     };
   });
 
@@ -165,37 +264,55 @@ export async function listJobs(user, { status, page = 1, limit = 10 }) {
 }
 
 export async function getJobById(jobId, user) {
-  const job = await findAuthorizedJob(prisma, jobId, user, { allowAdmin: true });
+  const job = await findAuthorizedJob(null, jobId, user, { allowAdmin: true });
   return { job: formatJobResponse(job, user.role) };
 }
 
 export async function listJobEvents(jobId, user, { page = 1, limit = 10 }) {
-  await findAuthorizedJob(prisma, jobId, user, { allowAdmin: true });
-  const skip = (page - 1) * limit;
+  await findAuthorizedJob(null, jobId, user, { allowAdmin: true });
+  const offset = (page - 1) * limit;
 
-  const [total, events] = await prisma.$transaction([
-    prisma.jobEvent.count({ where: { jobId } }),
-    prisma.jobEvent.findMany({
-      where: { jobId },
-      skip,
-      take: limit,
-      orderBy: { createdAt: 'asc' },
-      include: { photos: { select: { id: true, url: true } } },
-    }),
-  ]);
+  const countRes = await query(
+    `SELECT COUNT(*)::int AS total FROM job_events WHERE job_id = $1`,
+    [jobId]
+  );
+  const total = countRes.rows[0].total;
 
-  const items = events.map((ev) => ({
-    id: ev.id,
-    type: ev.type,
-    fromStatus: ev.fromStatus,
-    toStatus: ev.toStatus,
-    note: ev.note,
-    actorId: ev.actorId,
-    photos: ev.photos,
-    createdAt: ev.createdAt,
-  }));
+  const { rows } = await query(
+    `SELECT
+       je.id,
+       je.type,
+       je.from_status,
+       je.to_status,
+       je.note,
+       je.actor_id,
+       je.created_at,
+       COALESCE(
+         json_agg(json_build_object('id', m.id, 'url', m.url)) FILTER (WHERE m.id IS NOT NULL),
+         '[]'::json
+       ) AS photos
+     FROM job_events je
+     LEFT JOIN media m ON m.job_event_id = je.id
+     WHERE je.job_id = $1
+     GROUP BY je.id
+     ORDER BY je.created_at ASC
+     LIMIT $2 OFFSET $3`,
+    [jobId, limit, offset]
+  );
 
-  return { items, meta: { page, limit, total } };
+  return {
+    items: rows.map((r) => ({
+      id: r.id,
+      type: r.type,
+      fromStatus: r.from_status,
+      toStatus: r.to_status,
+      note: r.note,
+      actorId: r.actor_id,
+      photos: r.photos,
+      createdAt: r.created_at,
+    })),
+    meta: { page, limit, total },
+  };
 }
 
 export async function advanceJob(jobId, technician, { to, note, mediaIds }) {
@@ -203,8 +320,8 @@ export async function advanceJob(jobId, technician, { to, note, mediaIds }) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid target status.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, technician);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, technician);
     if (job.status === 'AWAITING_APPROVAL') {
       throw new ApiError(409, 'INVALID_STATE', 'Cannot advance job while awaiting customer approval.');
     }
@@ -218,29 +335,22 @@ export async function advanceJob(jobId, technician, { to, note, mediaIds }) {
       throw new ApiError(422, 'EVIDENCE_REQUIRED', 'A diagnosis note is required.');
     }
 
-    const mediaRecords = await validateMediaIds(tx, mediaIds, technician.id, {
+    const mediaRows = await validateMediaIds(client, mediaIds, technician.id, {
       required: to === 'DIAGNOSED',
     });
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: { status: to },
-    });
+    await client.query(`UPDATE jobs SET status = $1, updated_at = NOW() WHERE id = $2`, [to, jobId]);
 
-    const event = await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: technician.id,
-        type: 'STATUS_CHANGE',
-        fromStatus: job.status,
-        toStatus: to,
-        note: note?.trim() || null,
-      },
-    });
+    const eventRes = await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'STATUS_CHANGE', $3, $4, $5)
+       RETURNING id`,
+      [jobId, technician.id, job.status, to, note?.trim() || null]
+    );
 
-    await attachMediaToEvent(tx, mediaRecords, event.id);
+    await attachMediaToEvent(client, mediaRows, eventRes.rows[0].id);
 
-    const updated = await findAuthorizedJob(tx, jobId, technician);
+    const updated = await findAuthorizedJob(client, jobId, technician);
     return { job: formatJobResponse(updated, technician.role) };
   });
 }
@@ -250,42 +360,34 @@ export async function postJobEvent(jobId, technician, { note, mediaIds }) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Note is required.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, technician);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, technician);
     if (job.status === 'AWAITING_APPROVAL' || ['COMPLETED', 'CANCELLED'].includes(job.status)) {
       throw new ApiError(409, 'INVALID_STATE', 'Cannot post updates in the current job state.');
     }
 
-    const mediaRecords = await validateMediaIds(tx, mediaIds, technician.id, { required: false });
+    const mediaRows = await validateMediaIds(client, mediaIds, technician.id, { required: false });
 
-    const created = await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: technician.id,
-        type: 'UPDATE',
-        fromStatus: job.status,
-        toStatus: job.status,
-        note: note.trim(),
-      },
-    });
+    const eventRes = await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'UPDATE', $3, $3, $4)
+       RETURNING id, type, from_status, to_status, note, actor_id, created_at`,
+      [jobId, technician.id, job.status, note.trim()]
+    );
 
-    await attachMediaToEvent(tx, mediaRecords, created.id);
-
-    const photos = await tx.media.findMany({
-      where: { jobEventId: created.id },
-      select: { id: true, url: true },
-    });
+    const ev = eventRes.rows[0];
+    await attachMediaToEvent(client, mediaRows, ev.id);
 
     return {
       event: {
-        id: created.id,
-        type: created.type,
-        fromStatus: created.fromStatus,
-        toStatus: created.toStatus,
-        note: created.note,
-        actorId: created.actorId,
-        photos,
-        createdAt: created.createdAt,
+        id: ev.id,
+        type: ev.type,
+        fromStatus: ev.from_status,
+        toStatus: ev.to_status,
+        note: ev.note,
+        actorId: ev.actor_id,
+        photos: mediaRows,
+        createdAt: ev.created_at,
       },
     };
   });
@@ -302,8 +404,8 @@ export async function updatePartsAndWarranty(jobId, technician, { parts, warrant
     }
   }
 
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, technician);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, technician);
     if (!['DIAGNOSED', 'PARTS_ORDERED', 'REPAIRING'].includes(job.status)) {
       throw new ApiError(409, 'INVALID_STATE', 'Parts and warranty can only be set between DIAGNOSED and REPAIRING.');
     }
@@ -313,87 +415,79 @@ export async function updatePartsAndWarranty(jobId, technician, { parts, warrant
       throw new ApiError(400, 'VALIDATION_ERROR', 'warrantyDays must be an integer of 7 or more.');
     }
 
-    await tx.partUsed.deleteMany({ where: { jobId } });
-    if (parts.length > 0) {
-      await tx.partUsed.createMany({
-        data: parts.map((p) => ({
-          jobId,
-          name: p.name.trim(),
-          grade: p.grade,
-          cost: p.cost,
-        })),
-      });
+    await client.query(`DELETE FROM parts_used WHERE job_id = $1`, [jobId]);
+
+    for (const part of parts) {
+      await client.query(
+        `INSERT INTO parts_used (job_id, name, grade, cost) VALUES ($1, $2, $3, $4)`,
+        [jobId, part.name.trim(), part.grade, part.cost]
+      );
     }
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: { warrantyDays: resolvedWarrantyDays },
-    });
+    await client.query(
+      `UPDATE jobs SET warranty_days = $1, updated_at = NOW() WHERE id = $2`,
+      [resolvedWarrantyDays, jobId]
+    );
 
-    const savedParts = await tx.partUsed.findMany({
-      where: { jobId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, name: true, grade: true, cost: true },
-    });
+    const savedParts = await client.query(
+      `SELECT id, name, grade, cost FROM parts_used WHERE job_id = $1 ORDER BY created_at ASC`,
+      [jobId]
+    );
 
-    return { parts: savedParts, warrantyDays: resolvedWarrantyDays };
+    return { parts: savedParts.rows, warrantyDays: resolvedWarrantyDays };
   });
 }
 
 export async function markJobReady(jobId, technician, { note, mediaIds }) {
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, technician);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, technician);
     if (job.status !== 'REPAIRING') {
       throw new ApiError(409, 'INVALID_STATE', 'Job must be in REPAIRING state before marking READY.');
     }
-    if (!job.partsUsed || job.partsUsed.length === 0) {
+    if (!job.parts || job.parts.length === 0) {
       throw new ApiError(422, 'PARTS_REQUIRED', 'Record fitted parts before marking READY.');
     }
     if (!job.warrantyDays || job.warrantyDays < 7) {
       throw new ApiError(422, 'WARRANTY_REQUIRED', 'Set warrantyDays (7 or more) before marking READY.');
     }
 
-    const mediaRecords = await validateMediaIds(tx, mediaIds, technician.id, { required: true });
+    const mediaRows = await validateMediaIds(client, mediaIds, technician.id, { required: true });
+
+    const reopenRes = await client.query(
+      `SELECT 1 FROM job_events WHERE job_id = $1 AND type = 'CLAIM_REOPENED' LIMIT 1`,
+      [jobId]
+    );
+    const hasClaimReopen = reopenRes.rowCount > 0;
 
     const now = new Date();
-    const hasClaimReopen = await tx.jobEvent.findFirst({
-      where: { jobId, type: 'CLAIM_REOPENED' },
-    });
-
     const warrantyEndsAt = hasClaimReopen && job.warrantyEndsAt
       ? job.warrantyEndsAt
       : new Date(now.getTime() + job.warrantyDays * 24 * 60 * 60 * 1000);
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: {
-        status: 'READY',
-        readyAt: now,
-        warrantyEndsAt,
-      },
-    });
+    await client.query(
+      `UPDATE jobs
+       SET status = 'READY', ready_at = $1, warranty_ends_at = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [now, warrantyEndsAt, jobId]
+    );
 
-    const event = await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: technician.id,
-        type: 'STATUS_CHANGE',
-        fromStatus: 'REPAIRING',
-        toStatus: 'READY',
-        note: note?.trim() || 'Job marked READY.',
-      },
-    });
+    const eventRes = await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'STATUS_CHANGE', 'REPAIRING', 'READY', $3)
+       RETURNING id`,
+      [jobId, technician.id, note?.trim() || 'Job marked READY.']
+    );
 
-    await attachMediaToEvent(tx, mediaRecords, event.id);
+    await attachMediaToEvent(client, mediaRows, eventRes.rows[0].id);
 
-    const updated = await findAuthorizedJob(tx, jobId, technician);
+    const updated = await findAuthorizedJob(client, jobId, technician);
     return { job: formatJobResponse(updated, technician.role) };
   });
 }
 
 export async function cancelJob(jobId, user, { reason }) {
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, user, { allowAdmin: true });
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, user, { allowAdmin: true });
 
     if (['COMPLETED', 'CANCELLED'].includes(job.status)) {
       throw new ApiError(409, 'INVALID_STATE', 'Job is already closed.');
@@ -409,34 +503,32 @@ export async function cancelJob(jobId, user, { reason }) {
 
     const now = new Date();
 
-    await tx.changeRequest.updateMany({
-      where: { jobId, status: 'PENDING' },
-      data: { status: 'REJECTED', decisionAction: 'CANCEL', decidedBy: user.id, decidedAt: now },
-    });
+    await client.query(
+      `UPDATE change_requests
+       SET status = 'REJECTED', decision_action = 'CANCEL', decided_by = $1, decided_at = $2
+       WHERE job_id = $3 AND status = 'PENDING'`,
+      [user.id, now, jobId]
+    );
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: {
-        status: 'CANCELLED',
-        stateBeforeChange: null,
-        cancelledBy: user.id,
-        cancelReason: reason?.trim() || null,
-        cancelledAt: now,
-      },
-    });
+    await client.query(
+      `UPDATE jobs
+       SET status = 'CANCELLED',
+           state_before_change = NULL,
+           cancelled_by = $1,
+           cancel_reason = $2,
+           cancelled_at = $3,
+           updated_at = NOW()
+       WHERE id = $4`,
+      [user.id, reason?.trim() || null, now, jobId]
+    );
 
-    await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: user.id,
-        type: 'CANCELLED',
-        fromStatus: job.status,
-        toStatus: 'CANCELLED',
-        note: reason?.trim() || `Cancelled by ${user.role}`,
-      },
-    });
+    await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'CANCELLED', $3, 'CANCELLED', $4)`,
+      [jobId, user.id, job.status, reason?.trim() || `Cancelled by ${user.role}`]
+    );
 
-    const updated = await findAuthorizedJob(tx, jobId, user, { allowAdmin: true });
+    const updated = await findAuthorizedJob(client, jobId, user, { allowAdmin: true });
     return { job: formatJobResponse(updated, user.role) };
   });
 }
@@ -446,8 +538,8 @@ export async function confirmJob(jobId, customer, { method, amount }) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Invalid payment method.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, customer);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, customer);
     if (job.status !== 'READY') {
       throw new ApiError(409, 'INVALID_STATE', 'Job must be READY before confirming completion.');
     }
@@ -458,50 +550,40 @@ export async function confirmJob(jobId, customer, { method, amount }) {
     }
 
     const now = new Date();
-    const rateNum = Number(job.commissionRate);
-    const commissionAmount = Math.round((job.total * rateNum) / 100);
+    const commissionAmount = Math.round((job.total * job.commissionRate) / 100);
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: {
-        status: 'COMPLETED',
-        completedAt: now,
-        commissionAmount,
-      },
-    });
+    await client.query(
+      `UPDATE jobs
+       SET status = 'COMPLETED', completed_at = $1, commission_amount = $2, updated_at = NOW()
+       WHERE id = $3`,
+      [now, commissionAmount, jobId]
+    );
 
-    const payment = await tx.payment.create({
-      data: {
-        jobId,
-        kind: 'REPAIR',
-        amount: paidAmount,
-        method,
-        recordedBy: customer.id,
-        recordedAt: now,
-      },
-    });
+    const paymentRes = await client.query(
+      `INSERT INTO payments (job_id, kind, amount, method, recorded_by, recorded_at)
+       VALUES ($1, 'REPAIR', $2, $3, $4, $5)
+       RETURNING id, job_id, kind, amount, method, recorded_at`,
+      [jobId, paidAmount, method, customer.id, now]
+    );
 
-    await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: customer.id,
-        type: 'COMPLETED',
-        fromStatus: 'READY',
-        toStatus: 'COMPLETED',
-        note: 'Customer confirmed completion.',
-      },
-    });
+    await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'COMPLETED', 'READY', 'COMPLETED', 'Customer confirmed completion.')`,
+      [jobId, customer.id]
+    );
 
-    const updated = await findAuthorizedJob(tx, jobId, customer);
+    const p = paymentRes.rows[0];
+    const updated = await findAuthorizedJob(client, jobId, customer);
+
     return {
       job: formatJobResponse(updated, customer.role),
       payment: {
-        id: payment.id,
-        jobId: payment.jobId,
-        kind: payment.kind,
-        amount: payment.amount,
-        method: payment.method,
-        recordedAt: payment.recordedAt,
+        id: p.id,
+        jobId: p.job_id,
+        kind: p.kind,
+        amount: p.amount,
+        method: p.method,
+        recordedAt: p.recorded_at,
       },
     };
   });
@@ -512,8 +594,8 @@ export async function sendBackJob(jobId, customer, { reason, mediaIds }) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Reason is required.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const job = await findAuthorizedJob(tx, jobId, customer);
+  return withTransaction(async (client) => {
+    const job = await findAuthorizedJob(client, jobId, customer);
     if (job.status !== 'READY') {
       throw new ApiError(409, 'INVALID_STATE', 'Only a READY job can be sent back.');
     }
@@ -521,32 +603,25 @@ export async function sendBackJob(jobId, customer, { reason, mediaIds }) {
       throw new ApiError(422, 'ALREADY_SENT_BACK', 'A job can be sent back only once.');
     }
 
-    const mediaRecords = await validateMediaIds(tx, mediaIds, customer.id, { required: true });
+    const mediaRows = await validateMediaIds(client, mediaIds, customer.id, { required: true });
 
-    await tx.job.update({
-      where: { id: jobId },
-      data: {
-        status: 'REPAIRING',
-        sentBackOnce: true,
-        readyAt: null,
-        warrantyEndsAt: null,
-      },
-    });
+    await client.query(
+      `UPDATE jobs
+       SET status = 'REPAIRING', sent_back_once = true, ready_at = NULL, warranty_ends_at = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [jobId]
+    );
 
-    const event = await tx.jobEvent.create({
-      data: {
-        jobId,
-        actorId: customer.id,
-        type: 'SENT_BACK',
-        fromStatus: 'READY',
-        toStatus: 'REPAIRING',
-        note: reason.trim(),
-      },
-    });
+    const eventRes = await client.query(
+      `INSERT INTO job_events (job_id, actor_id, type, from_status, to_status, note)
+       VALUES ($1, $2, 'SENT_BACK', 'READY', 'REPAIRING', $3)
+       RETURNING id`,
+      [jobId, customer.id, reason.trim()]
+    );
 
-    await attachMediaToEvent(tx, mediaRecords, event.id);
+    await attachMediaToEvent(client, mediaRows, eventRes.rows[0].id);
 
-    const updated = await findAuthorizedJob(tx, jobId, customer);
+    const updated = await findAuthorizedJob(client, jobId, customer);
     return { job: formatJobResponse(updated, customer.role) };
   });
 }

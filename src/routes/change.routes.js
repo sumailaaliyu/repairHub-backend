@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import { authenticate, authorize } from '../middleware/auth.middleware.js';
+import { authenticate, requireRole } from '../middleware/auth.js';
 import * as changeController from '../controllers/change.controller.js';
 
 const router = Router();
 
 router.use(authenticate);
 
-router.post('/:id/approve', authorize('CUSTOMER'), changeController.approveChange);
-router.post('/:id/reject', authorize('CUSTOMER'), changeController.rejectChange);
+router.post('/changes/:id/approve', requireRole('CUSTOMER'), changeController.approveChange);
+router.post('/changes/:id/reject', requireRole('CUSTOMER'), changeController.rejectChange);
 
 export default router;
