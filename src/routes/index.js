@@ -11,6 +11,9 @@ import requestsRoutes from './requests.routes.js';
 import jobsRoutes from './jobs.routes.js';
 import jobsCompletionRoutes from './jobs.completion.routes.js';
 import quotesRoutes from './quotes.routes.js';
+import claimsRoutes from './claims.routes.js';
+import notificationsRoutes from './notifications.routes.js';
+import adminClaimsRoutes from './admin.claims.routes.js';
 
 const router = express.Router();
 
