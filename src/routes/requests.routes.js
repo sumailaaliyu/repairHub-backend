@@ -6,6 +6,7 @@ import validate from "../middleware/validate.js";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import { attachMedia } from "../services/media.js";
 import { notify } from "../services/notify.js";
+import { expireOverdueRequests } from "../services/expiry.js";
 
 const router = express.Router();
 router.use("/requests", authenticate, requireRole("CUSTOMER"));
@@ -111,6 +112,7 @@ router.post(
 router.get(
   '/requests',
   asyncHandler(async (req, res) => {
+    await expireOverdueRequests();
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 100);
     const status = req.query.status || null;
@@ -140,11 +142,7 @@ router.get(
     }
 
     // Close it first if the window has passed and it is still open
-    await pool.query(
-      `UPDATE requests SET status = 'EXPIRED', updated_at = now()
-        WHERE id = $1 AND customer_id = $2 AND status = 'OPEN' AND quote_deadline < now()`,
-      [req.params.id, req.user.id]
-    );
+    await expireOverdueRequests();
 
     const { rows } = await pool.query(
       'SELECT * FROM requests WHERE id = $1 AND customer_id = $2',
@@ -198,13 +196,13 @@ router.post(
   asyncHandler(async (req, res) => {
     const request = await withTransaction(async (client) => {
       const r = await loadOwned(client, req.params.id, req.user.id);
-      if (r.status !== 'OPEN') {
+      if (r.status !== 'QUOTED') {
         throw new AppError(409, 'INVALID_STATE', 'This request is already closed');
       }
 
       const q = await client.query(
-        `UPDATE quotes SET status = 'REJECTED', updated_at = now()
-          WHERE request_id = $1 AND status = 'PENDING'`,
+        `UPDATE quotes SET status = 'CLOSED', updated_at = now()
+          WHERE request_id = $1 AND status = 'ACTIVE'`,
         [r.id]
       );
       if (!q.rowCount) {

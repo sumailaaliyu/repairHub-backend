@@ -12,7 +12,7 @@ import { notify } from '../services/notify.js';
 //   GET  /jobs/:id           one job with its timeline and photos
 //   POST /jobs/:id/status    technician moves the job forward
 //   POST /jobs/:id/updates   technician posts a progress note with optional photos
-// Not here yet: change requests, completion and payment, cancellation, claims.
+// Not here yet: change requests, cancellation, claims.
 const router = express.Router();
 const id = z.string().uuid();
 const notFound = () => new AppError(404, 'NOT_FOUND', 'Job not found');
@@ -56,6 +56,7 @@ const jobView = (j) => ({
   diagnosisFee: j.diagnosis_fee,
   total: j.total,
   readyAt: j.ready_at,
+  sentBackOnce: j.sent_back_once,
   warrantyDays: j.warranty_days,
   completedAt: j.completed_at,
   warrantyEndsAt: j.warranty_ends_at,
@@ -136,7 +137,9 @@ router.get(
     const j = found.rows[0];
     if (!j) throw notFound();
 
-    const [quote, lines, events] = await Promise.all([
+    const [payment, parts, quote, lines, events] = await Promise.all([
+      pool.query('SELECT kind, amount, method, recorded_at FROM payments WHERE job_id = $1', [j.id]),
+      pool.query('SELECT name, grade, cost FROM parts_used WHERE job_id = $1 ORDER BY created_at, name', [j.id]),
       pool.query('SELECT diagnosis_fee, labour, estimated_hours, warranty_days, total FROM quotes WHERE id = $1', [j.quote_id]),
       pool.query('SELECT name, grade, cost FROM quote_lines WHERE quote_id = $1 ORDER BY name', [j.quote_id]),
       pool.query(
@@ -173,6 +176,15 @@ router.get(
           lines: lines.rows,
         },
         events: events.rows.map((e) => eventView(e, photos.get(e.id))),
+        payment: payment.rows[0]
+          ? {
+              kind: payment.rows[0].kind,
+              amount: payment.rows[0].amount,
+              method: payment.rows[0].method,
+              recordedAt: payment.rows[0].recorded_at,
+            }
+          : null,
+        parts: parts.rows,
       },
     });
   })
