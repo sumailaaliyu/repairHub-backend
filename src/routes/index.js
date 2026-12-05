@@ -4,6 +4,7 @@ import { ok, asyncHandler } from '../utils/respond.js';
 import lookupsRoutes from './lookups.routes.js';
 import authRoutes from './auth.routes.js';
 import techniciansRoutes from './technicians.routes.js';
+import technicianRequestsRoutes from './technician.requests.routes.js';
 import mediaRoutes from './media.routes.js';
 import adminVerificationsRoutes from './admin.verifications.routes.js';
 import requestsRoutes from './requests.routes.js';
@@ -29,6 +30,7 @@ router.get(
 router.use(lookupsRoutes);
 router.use(authRoutes);
 router.use(techniciansRoutes);
+router.use(technicianRequestsRoutes);
 router.use(mediaRoutes);
 router.use(adminVerificationsRoutes);
 router.use(quotesRoutes); // must come before requestsRoutes: that router puts a customer-only guard on every /requests path
