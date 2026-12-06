@@ -131,4 +131,83 @@ router.patch(
   })
 );
 
+// Upload a technician's identity or proof-of-address document for private verification.
+router.post(
+  '/technicians/verification-documents',
+  (req, res, next) => {
+    upload.single('file')(req, res, (err) => {
+      if (!err) return next();
+
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return next(new AppError(413, 'PAYLOAD_TOO_LARGE', 'File must not exceed 5MB'));
+      }
+
+      next(err);
+    });
+  },
+  asyncHandler(async (req, res) => {
+    const { type } = req.body;
+    const uid = req.user.id;
+
+    if (!['ID', 'PROOF_OF_ADDRESS'].includes(type)) {
+      throw new AppError(400, 'MEDIA_INVALID', 'Type must be ID or PROOF_OF_ADDRESS');
+    }
+
+    if (!req.file) {
+      throw new AppError(400, 'MEDIA_INVALID', 'A document file is required');
+    }
+
+    const profile = await pool.query(
+      'SELECT verification_status FROM technician_profiles WHERE user_id = $1',
+      [uid]
+    );
+
+    if (!profile.rowCount) {
+      throw new AppError(404, 'NOT_FOUND', 'Technician profile not found');
+    }
+
+    const status = profile.rows[0].verification_status;
+
+    if (status === 'APPROVED') {
+      throw new AppError(409, 'INVALID_STATE', 'Your verification has already been approved');
+    }
+
+    const uploaded = await uploadVerificationDocument(
+      req.file.buffer,
+      req.file.mimetype
+    );
+
+    const saved = await pool.query(
+      `INSERT INTO verification_documents
+       (technician_id, type, cloudinary_public_id)
+       VALUES ($1, $2, $3)
+       RETURNING created_at`,
+      [uid, type, uploaded.publicId]
+    );
+
+    let verificationStatus = status;
+
+    if (status === 'REJECTED') {
+      await pool.query(
+        `UPDATE technician_profiles
+         SET verification_status = 'PENDING',
+             rejection_reason = NULL,
+             reviewed_by = NULL,
+             reviewed_at = NULL,
+             updated_at = now()
+         WHERE user_id = $1`,
+        [uid]
+      );
+
+      verificationStatus = 'PENDING';
+    }
+
+    ok(res, {
+      type,
+      uploadedAt: saved.rows[0].created_at,
+      verificationStatus,
+    }, 201);
+  })
+);
+
 export default router;
