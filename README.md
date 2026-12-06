@@ -127,6 +127,9 @@ There are 5 verified technicians in each category and every one serves every see
 | `POST /auth/password-reset/request`, `POST /auth/password-reset/confirm` | public |
 | `GET /auth/me`, `POST /me/deletion-request` | signed in |
 | `POST /technicians/profile`, `GET /technicians/profile`, `PATCH /technicians/profile` | technician |
+| `POST /jobs/:id/review` | customer |
+| `GET /jobs/:id/review` | customer, technician |
+| `GET /reviews?technicianId=` | signed in |
 | `POST /technicians/verification-documents` | technician |
 | `GET /notifications`, `POST /notifications/:id/read`, `POST /notifications/read-all` | signed in |
 | `POST /devices`, `DELETE /devices/:token` | signed in |
@@ -147,7 +150,7 @@ There are 5 verified technicians in each category and every one serves every see
 | `POST /jobs/:id/changes/:changeId/decision` | customer |
 | `GET /admin/jobs`, `GET /admin/jobs/:id` | admin |
 
-**Not built yet:** push messages (device tokens are stored, but nothing sends them yet) and reviews.
+**Not built yet:** push messages (device tokens are stored, but nothing sends them yet). Reviews need the optional migration first: `npm run migrate -- --with-optional`.
 Run the API tests with `npm run test:api` while the server is running. Field definitions are in the endpoint document.
 
 ## For the backend team

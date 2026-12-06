@@ -10,6 +10,7 @@ import adminVerificationsRoutes from './admin.verifications.routes.js';
 import requestsRoutes from './requests.routes.js';
 import jobsRoutes from './jobs.routes.js';
 import jobsCompletionRoutes from './jobs.completion.routes.js';
+import reviewsRoutes from './reviews.routes.js';
 import technicianDocumentsRoutes from './technician.documents.routes.js';
 import notificationsRoutes from './notifications.routes.js';
 import claimsRoutes from './claims.routes.js';
@@ -45,6 +46,7 @@ router.use(quotesRoutes); // must come before requestsRoutes: that router puts a
 router.use(requestsRoutes);
 router.use(jobsRoutes);
 router.use(jobsCompletionRoutes);
+router.use(reviewsRoutes);
 router.use(technicianDocumentsRoutes);
 router.use(notificationsRoutes);
 router.use(claimsRoutes);
