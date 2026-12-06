@@ -25,7 +25,7 @@ const lineSchema = z.object({
 const quoteSchema = z.object({
   diagnosisFee: z.number().int().min(0),
   labour: z.number().int().min(0),
-  estimatedHours: z.number().positive().max(1000),
+  estimatedHours: z.number().int().positive().max(1000),
   warrantyDays: z.number().int().min(7),
   lines: z.array(lineSchema).max(50),
 });
@@ -216,7 +216,7 @@ router.post(
       ).rows[0];
 
       await client.query(
-        `UPDATE requests SET status = 'CLOSED', closed_reason = 'ACCEPTED', updated_at = now() WHERE id = $1`,
+        `UPDATE requests SET status = 'CLOSED', closed_reason = 'ACCEPTED', closed_at = now(), updated_at = now() WHERE id = $1`,
         [r.id]
       );
       await client.query(

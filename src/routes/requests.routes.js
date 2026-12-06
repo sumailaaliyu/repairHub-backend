@@ -180,7 +180,7 @@ router.post(
       }
       const upd = await client.query(
         `UPDATE requests
-            SET status = 'CLOSED', closed_reason = 'CANCELLED', updated_at = now()
+            SET status = 'CLOSED', closed_reason = 'CANCELLED', closed_at = now(), updated_at = now()
           WHERE id = $1 RETURNING *`,
         [r.id]
       );
@@ -211,7 +211,7 @@ router.post(
 
       const upd = await client.query(
         `UPDATE requests
-            SET status = 'CLOSED', closed_reason = 'REJECTED', updated_at = now()
+            SET status = 'CLOSED', closed_reason = 'REJECTED', closed_at = now(), updated_at = now()
           WHERE id = $1 RETURNING *`,
         [r.id]
       );

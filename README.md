@@ -1,10 +1,10 @@
 # RepairHub backend
 
-Node.js + Express + PostgreSQL. This is the first slice of the API: accounts, lookups and the technician profile.
+Node.js + Express + PostgreSQL. The API covers accounts, technicians, requests, quotes, jobs, changes and admin views.
 The full list of endpoints and their fields is in `RepairHub_API_Endpoints_v2.docx`.
 
-**Status: written but not yet run.** The code has passed a syntax check only. The first person to run it
-should expect to fix small things, and should tell the team what they fixed.
+**Status: runs locally.** `npm run test:api` exercises the main flows against a running server and a real database. Anyone who runs it
+should still expect small things to break, and should tell the team what they fixed.
 
 ---
 
@@ -34,7 +34,7 @@ In `.env` you must set:
 
 These steps are from general knowledge of Railway. Check their docs if something does not match.
 
-1. Create a project, add a PostgreSQL database, and add a service from this repo with the root directory set to `backend`.
+1. Create a project, add a PostgreSQL database, and add a service from this repo. Leave the root directory as `/`, because the project files are in the repo root.
 2. Set the variables from `.env.example` on the service. `DATABASE_URL` comes from the Postgres service. Set `NODE_ENV=production`.
 3. Set `CORS_ORIGINS` to the exact URLs of the web app.
 4. Start command: `npm start`.
@@ -127,9 +127,28 @@ There are 5 verified technicians in each category and every one serves every see
 | `POST /auth/password-reset/request`, `POST /auth/password-reset/confirm` | public |
 | `GET /auth/me`, `POST /me/deletion-request` | signed in |
 | `POST /technicians/profile`, `GET /technicians/profile`, `PATCH /technicians/profile` | technician |
+| `POST /technicians/verification-documents` | technician |
+| `GET /notifications`, `POST /notifications/:id/read`, `POST /notifications/read-all` | signed in |
+| `POST /devices`, `DELETE /devices/:token` | signed in |
+| `POST /jobs/:id/claims` | customer |
+| `GET /claims`, `GET /claims/:id` | customer, technician, admin |
+| `POST /claims/:id/respond`, `POST /claims/:id/resolve` | technician |
+| `GET /admin/claims`, `POST /admin/claims/:id/resolve` | admin |
+| `GET /technicians/requests`, `GET /technicians/requests/:id` | technician |
+| `POST /requests`, `GET /requests`, `GET /requests/:id`, `POST /requests/:id/cancel`, `POST /requests/:id/reject-quotes` | customer |
+| `POST /requests/:id/quotes`, `POST /quotes/:id/withdraw` | technician |
+| `GET /requests/:id/quotes`, `GET /quotes/:id` | customer, technician |
+| `POST /quotes/:id/accept` | customer (creates the job) |
+| `GET /jobs`, `GET /jobs/:id` | customer, technician |
+| `POST /jobs/:id/status`, `POST /jobs/:id/updates`, `POST /jobs/:id/complete`, `POST /jobs/:id/diagnosis-fee` | technician |
+| `POST /jobs/:id/send-back` | customer |
+| `POST /jobs/:id/cancel` | customer, technician |
+| `POST /jobs/:id/changes`, `GET /jobs/:id/changes` | technician creates, both read |
+| `POST /jobs/:id/changes/:changeId/decision` | customer |
+| `GET /admin/jobs`, `GET /admin/jobs/:id` | admin |
 
-**Not built yet, in the order they will come:** photo upload and verification documents, admin verification, requests and matching,
-quotes, jobs, changes, completion and claims, notifications. Until then, build against the field definitions in the endpoint document.
+**Not built yet:** push messages (device tokens are stored, but nothing sends them yet) and reviews.
+Run the API tests with `npm run test:api` while the server is running. Field definitions are in the endpoint document.
 
 ## For the backend team
 

@@ -57,6 +57,9 @@ const jobView = (j) => ({
   total: j.total,
   readyAt: j.ready_at,
   sentBackOnce: j.sent_back_once,
+  cancelledBy: j.cancelled_by,
+  cancelReason: j.cancel_reason,
+  cancelledAt: j.cancelled_at,
   warrantyDays: j.warranty_days,
   completedAt: j.completed_at,
   warrantyEndsAt: j.warranty_ends_at,
@@ -185,6 +188,11 @@ router.get(
             }
           : null,
         parts: parts.rows,
+        diagnosisFeeDue:
+          j.status === 'CANCELLED' &&
+          j.cancelled_by === j.customer_id &&
+          !payment.rows[0] &&
+          events.rows.some((e) => e.to_status === 'DIAGNOSED'),
       },
     });
   })

@@ -139,7 +139,12 @@ router.post(
         }
       } else {
         await client.query(
-          'INSERT INTO parts_used (job_id, name, grade, cost) SELECT $1, name, grade, cost FROM quote_lines WHERE quote_id = $2',
+          `INSERT INTO parts_used (job_id, name, grade, cost)
+           SELECT $1::uuid, name, grade, cost FROM quote_lines WHERE quote_id = $2::uuid
+           UNION ALL
+           SELECT $1::uuid, l.name, l.grade, l.cost
+             FROM change_request_lines l JOIN change_requests c ON c.id = l.change_request_id
+            WHERE c.job_id = $1::uuid AND c.status = 'APPROVED'`,
           [job.id, job.quote_id]
         );
       }
