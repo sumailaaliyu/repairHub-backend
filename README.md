@@ -17,7 +17,7 @@ createdb repairhub                      # or create the database any way you lik
 npm install                             # run from the repo root (there is no backend/ folder)
 cp .env.example .env                    # then edit .env (see below)
 npm run db:setup                        # runs the migrations, then the seed script
-npm run dev                             # http://localhost:5000/api/v1/health
+npm run dev                             # https://repairhub-backend-production-f8d0ba67.up.railway.app/api/v1/health
 ```
 
 In `.env` you must set:
@@ -44,7 +44,7 @@ These steps are from general knowledge of Railway. Check their docs if something
 
 ## For the web and mobile teams
 
-**Base URL:** `http://localhost:5000/api/v1` locally. The hosted URL will be shared when it exists.
+**Base URL:** `https://repairhub-backend-production-f8d0ba67.up.railway.app/api/v1/health` locally. The hosted URL will be shared when it exists.
 
 **Every response has the same shape.**
 
